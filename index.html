@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<title>Marketplace</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 min-h-screen font-sans">
+<div id="app" class="max-w-4xl mx-auto p-4 pb-16"></div>
+<script type="module">
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+
+const supabase = createClient('https://njzdtumsxglhdnptcyuo.supabase.co', 'sb_publishable_ePgVIevgSlQ6xmN0q9e8jg_JdjcLfEe')
+
+const state = { user: null, profile: null, mode: 'login', formType: 'servicio', error: null, data: {} }
+const app = document.getElementById('app')
+const $ = (id) => document.getElementById(id)
+
+async function loadProfile() {
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) { state.user = null; state.profile = null; return }
+  state.user = user
+  const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).single()
+  state.profile = p
+}
+
+window.toggleMode = () => { state.mode = state.mode === 'login' ? 'signup' : 'login'; state.error = null; render() }
+window.submitAuth = async () => {
+  state.error = null
+  const email = $('email').value, password = $('password').value
+  if (state.mode === 'signup') {
+    const name = $('name').value, role = $('role').value
+    const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name, role } } })
+    if (error) { state.error = error.message; render(); return }
+    state.mode = 'login'; state.error = 'Cuenta creada. Inicia sesión.'; render()
+  } else {
+    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    if (error) { state.error = error.message; render(); return }
+    await loadProfile(); render()
+  }
+}
+window.logout = async () => { await supabase.auth.signOut(); state.user = null; state.profile = null; render() }
+window.setType = (t) => { state.formType = t; render() }
+window.publish = async () => {
+  const title = $('p_title').value, desc = $('p_desc').value, price = Number($('p_price').value)
+  const stock = state.formType === 'producto' ? Number($('p_stock').value) : null
+  if (!title || !price) return alert('Completa nombre y precio')
+  if (state.formType === 'producto' && (isNaN(stock) || stock < 0)) return alert('Stock inválido')
+  const { error } = await supabase.from('listings').insert({
+    provider_id: state.profile.id, type: state.formType, title, description: desc, price, stock
+  })
+  if (error) return alert(error.message)
+  render()
+}
+window.buy = async (listingId, mode) => {
+  const l = state.data.catalog.find(x => x.id === listingId)
+  if (!l) return
+  const status = mode === 'contado' ? 'pendiente_pago' : 'pendiente_financiamiento'
+  const { error } = await supabase.from('orders').insert({
+    listing_id: listingId, client_id: state.profile.id, provider_id: l.provider_id,
+    amount: l.price, quantity: 1, status, payment_mode: mode
+  })
+  if (error) return alert(error.message)
+  alert(mode === 'contado' ? 'Orden creada. Paga al proveedor por fuera.' : 'Orden creada. Un financiador tiene 24h para cubrirla.')
+  render()
+}
+window.fund = async (orderId) => {
+  const o = state.data.pool.find(x => x.id === orderId)
+  if (!o) return
+  const rate = Number(prompt('Interés %:', '10') || 0)
+  const days = Number(prompt('Plazo en días:', '30') || 30)
+  const totalDue = o.amount * (1 + rate / 100)
+  const dueDate = new Date(Date.now() + days * 86400000).toISOString().split('T')[0]
+  const { error } = await supabase.from('financings').insert({
+    order_id: orderId, financier_id: state.profile.id, client_id: o.client_id,
+    amount: o.amount, interest_rate: rate, total_due: totalDue, due_date: dueDate
+  })
+  if (error) return alert(error.message)
+  await supabase.from('orders').update({ status: 'financiada' }).eq('id', orderId)
+  alert('Financiamiento creado ✓')
+  render()
+}
+
+function renderLogin() {
+  return `
+  <div class="max-w-md mx-auto mt-16 bg-white p-6 rounded-xl shadow space-y-3">
+    <h1 class="text-2xl font-bold">🛒 Marketplace</h1>
+    <p class="text-sm text-slate-500">${state.mode === 'login' ? 'Entra a tu cuenta' : 'Crea una cuenta nueva'}</p>
+    <input id="email" class="w-full border p-2 rounded" placeholder="Email" type="email">
+    <input id="password" type="password" class="w-full border p-2 rounded" placeholder="Contraseña">
+    ${state.mode === 'signup' ? `
+      <input id="name" class="w-full border p-2 rounded" placeholder="Nombre completo">
+      <select id="role" class="w-full border p-2 rounded">
+        <option value="cliente">Cliente</option>
+        <option value="proveedor">Proveedor</option>
+        <option value="financiador">Financiador</option>
+      </select>` : ''}
+    <button onclick="window.submitAuth()" class="w-full bg-slate-900 text-white p-2 rounded">
+      ${state.mode === 'login' ? 'Entrar' : 'Crear cuenta'}
+    </button>
+    <button onclick="window.toggleMode()" class="text-sm text-blue-600">
+      ${state.mode === 'login' ? 'Crear cuenta' : 'Ya tengo cuenta'}
+    </button>
+    ${state.error ? `<p class="text-red-600 text-sm">${state.error}</p>` : ''}
+  </div>`
+}
+
+function renderDashboard() {
+  const p = state.profile
+  return `
+  <header class="flex justify-between items-center bg-white p-4 rounded-xl shadow mb-4">
+    <div><h1 class="text-lg font-bold">${p.full_name || p.email}</h1>
+    <p class="text-xs text-slate-500 uppercase">${p.role}</p></div>
+    <button onclick="window.logout()" class="text-sm text-red-600">Salir</button>
+  </header>
+  ${p.role === 'proveedor' ? renderProvider() : ''}
+  ${p.role === 'cliente' ? renderCatalog() : ''}
+  ${p.role === 'financiador' ? renderPool() : ''}
+  ${renderDebts()}
+  `
+}
+
+function renderProvider() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">🏪 Publicar</h2>
+    <div class="flex gap-2 mb-3">
+      <button onclick="window.setType('servicio')" class="${state.formType === 'servicio' ? 'bg-slate-900 text-white' : 'bg-slate-100'} px-3 py-1 rounded text-sm">Servicio</button>
+      <button onclick="window.setType('producto')" class="${state.formType === 'producto' ? 'bg-slate-900 text-white' : 'bg-slate-100'} px-3 py-1 rounded text-sm">Producto</button>
+    </div>
+    <input id="p_title" class="w-full border p-2 rounded mb-2" placeholder="Nombre">
+    <input id="p_desc" class="w-full border p-2 rounded mb-2" placeholder="Descripción">
+    <input id="p_price" type="number" class="w-full border p-2 rounded mb-2" placeholder="Precio">
+    ${state.formType === 'producto' ? `<input id="p_stock" type="number" class="w-full border p-2 rounded mb-2" placeholder="Stock">` : ''}
+    <button onclick="window.publish()" class="w-full bg-slate-900 text-white p-2 rounded">Publicar</button>
+  </section>
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📦 Mis publicaciones</h2>
+    ${(state.data.myListings || []).length === 0 ? '<p class="text-slate-500 text-sm">Aún no tienes publicaciones.</p>' :
+      state.data.myListings.map(l => `
+      <div class="border rounded p-3 mb-2">
+        <p class="font-semibold">${l.title} ${l.type === 'producto' ? '📦' : '🛠'}</p>
+        <p class="text-sm">$${l.price}${l.type === 'producto' ? ' · Stock: ' + l.stock : ''}</p>
+      </div>`).join('')}
+  </section>`
+}
+
+function renderCatalog() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">🛒 Catálogo</h2>
+    ${(state.data.catalog || []).length === 0 ? '<p class="text-slate-500 text-sm">No hay publicaciones.</p>' :
+      state.data.catalog.map(l => {
+        const sinStock = l.type === 'producto' && l.stock <= 0
+        return `
+        <div class="border rounded-lg p-3 mb-3">
+          <p class="font-semibold">${l.title} ${l.type === 'producto' ? '📦' : '🛠'}</p>
+          <p class="text-sm text-slate-600">${l.description || ''}</p>
+          <p class="text-xs text-slate-500">Por: ${l.provider?.full_name || '—'}</p>
+          <p class="font-bold mt-1">$${l.price}${l.type === 'producto' ? ` · Stock: ${l.stock}` : ''}</p>
+          ${sinStock ? '<p class="text-red-600 text-sm font-semibold">❌ Sin stock</p>' : `
+            <div class="flex gap-2 mt-2">
+              <button onclick="window.buy('${l.id}','contado')" class="flex-1 bg-green-600 text-white p-2 rounded text-sm">💵 Pagar ahora</button>
+              <button onclick="window.buy('${l.id}','financiado')" class="flex-1 bg-slate-900 text-white p-2 rounded text-sm">📆 Financiar</button>
+            </div>`}
+        </div>`
+      }).join('')}
+  </section>`
+}
+
+function renderPool() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-1">💰 Órdenes por financiar</h2>
+    <p class="text-xs text-slate-500 mb-3">Tienes 24h para cubrir cada orden.</p>
+    ${(state.data.pool || []).length === 0 ? '<p class="text-slate-500 text-sm">No hay órdenes pendientes.</p>' :
+      state.data.pool.map(o => {
+        const h = Math.max(0, Math.floor((new Date(o.expires_at) - Date.now()) / 3600000))
+        return `
+        <div class="border rounded-lg p-3 mb-3 ${h < 4 ? 'border-red-300' : ''}">
+          <div class="flex justify-between">
+            <p class="font-semibold">${o.listings?.title || '—'}</p>
+            <span class="text-xs px-2 py-1 rounded ${h < 4 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}">⏱ ${h}h</span>
+          </div>
+          <p class="text-xs text-slate-500">Cliente: ${o.client?.full_name || '—'}</p>
+          <p class="font-bold mt-1">$${Number(o.amount).toFixed(2)}</p>
+          <button onclick="window.fund('${o.id}')" class="w-full bg-slate-900 text-white p-2 rounded text-sm mt-2">Cubrir esta orden</button>
+        </div>`
+      }).join('')}
+  </section>`
+}
+
+function renderDebts() {
+  if (!(state.data.debts || []).length) return ''
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📋 Mis deudas / créditos</h2>
+    ${state.data.debts.map(f => {
+      const soyCliente = f.client_id === state.profile.id
+      return `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">${soyCliente ? 'Debo' : 'Me deben'} $${Number(f.total_due).toFixed(2)}</p>
+          <span class="text-xs px-2 py-1 rounded bg-amber-100 text-amber-700">${f.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Vence: ${f.due_date} · Interés: ${f.interest_rate}%</p>
+      </div>`
+    }).join('')}
+  </section>`
+}
+
+async function render() {
+  if (!state.profile) { app.innerHTML = renderLogin(); return }
+  if (state.profile.role === 'proveedor') {
+    const { data } = await supabase.from('listings').select('*').eq('provider_id', state.profile.id)
+    state.data.myListings = data || []
+  }
+  if (state.profile.role === 'cliente') {
+    const { data: cat } = await supabase.from('listings').select('*, provider:profiles!listings_provider_id_fkey(full_name)').eq('active', true)
+    state.data.catalog = cat || []
+  }
+  if (state.profile.role === 'financiador') {
+    const { data } = await supabase.from('orders').select('*, listings(title, price), client:profiles!orders_client_id_fkey(full_name)').eq('status', 'pendiente_financiamiento')
+    state.data.pool = data || []
+  }
+  const { data: fins } = await supabase.from('financings').select('*').or(`client_id.eq.${state.profile.id},financier_id.eq.${state.profile.id}`)
+  state.data.debts = fins || []
+  app.innerHTML = renderDashboard()
+}
+
+supabase.auth.onAuthStateChange(async () => { await loadProfile(); render() })
+loadProfile().then(render)
+</script>
+</body>
+</html>
