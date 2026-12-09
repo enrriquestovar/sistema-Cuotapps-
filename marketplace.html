@@ -41,7 +41,8 @@ const state = {
   data: {
     catalog: [], myListings: [], pool: [], myOrders: [],
     receivedOrders: [], debts: [], portfolio: [],
-    notifications: [], admin: { profiles: [], listings: [], orders: [], financings: [] }
+    notifications: [],
+    admin: { profiles: [], listings: [], orders: [], financings: [] }
   }
 }
 
@@ -142,9 +143,8 @@ window.publish = async () => {
 }
 
 window.buy = async (listingId, mode) => {
-  const payment_mode = mode
   const { error } = await supabase.rpc('comprar_listing', {
-    p_listing_id: listingId, p_payment_mode: payment_mode, p_quantity: 1
+    p_listing_id: listingId, p_payment_mode: mode, p_quantity: 1
   })
   if (error) return alert(error.message)
   alert(mode === 'contado' ? 'Orden creada. Paga al proveedor por fuera.' : 'Orden creada. Un financiador tiene 24h para cubrirla.')
@@ -318,4 +318,380 @@ function renderHome() {
       { label: 'Pool', value: state.data.pool.length },
       { label: 'Cartera', value: state.data.portfolio.length },
       { label: 'Notif. sin leer', value: unreadCount() },
+    ],
+    admin: [
+      { label: 'Usuarios', value: state.data.admin.profiles.length },
+      { label: 'Órdenes', value: state.data.admin.orders.length },
+      { label: 'Financiamientos', value: state.data.admin.financings.length },
+    ]
+  }
+  const s = stats[p.role] || stats.cliente
+  return `
+  <section class="bg-white p-6 rounded-xl shadow mb-4">
+    <h2 class="text-xl font-bold mb-2">Hola, ${p.full_name || p.email} 👋</h2>
+    <p class="text-slate-600">${roleMsg[p.role] || ''}</p>
+  </section>
+  <section class="grid md:grid-cols-3 gap-4">
+    ${s.map(x => `
+      <div class="bg-white p-4 rounded-xl shadow">
+        <p class="text-xs text-slate-500 uppercase">${x.label}</p>
+        <p class="text-2xl font-bold">${x.value}</p>
+      </div>`).join('')}
+  </section>`
+}
+
+/* ============================================================
+   VISTAS CLIENTE
+   ============================================================ */
+function renderCatalogo() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">🛒 Catálogo</h2>
+    ${state.data.catalog.length === 0 ? '<p class="text-slate-500 text-sm">No hay publicaciones.</p>' :
+      state.data.catalog.map(l => {
+        const sinStock = l.type === 'producto' && l.stock <= 0
+        return `
+        <div class="border rounded-lg p-3 mb-3">
+          <p class="font-semibold">${l.title} ${l.type === 'producto' ? '📦' : '🛠'}</p>
+          <p class="text-sm text-slate-600">${l.description || ''}</p>
+          <p class="text-xs text-slate-500">Por: ${l.provider?.full_name || '—'}</p>
+          <p class="font-bold mt-1">$${l.price}${l.type === 'producto' ? ` · Stock: ${l.stock}` : ''}</p>
+          ${sinStock ? '<p class="text-red-600 text-sm font-semibold">❌ Sin stock</p>' : `
+            <div class="flex gap-2 mt-2">
+              <button onclick="window.buy('${l.id}','contado')" class="flex-1 bg-green-600 text-white p-2 rounded text-sm">💵 Pagar ahora</button>
+              <button onclick="window.buy('${l.id}','financiado')" class="flex-1 bg-slate-900 text-white p-2 rounded text-sm">📆 Financiar</button>
+            </div>`}
+        </div>`
+      }).join('')}
+  </section>`
+}
+
+function renderMisOrdenes() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📦 Mis órdenes</h2>
+    ${state.data.myOrders.length === 0 ? '<p class="text-slate-500 text-sm">No tienes órdenes.</p>' :
+      state.data.myOrders.map(o => {
+        const cancelable = ['pendiente_pago','pendiente_financiamiento'].includes(o.status)
+        return `
+        <div class="border rounded-lg p-3 mb-2">
+          <div class="flex justify-between">
+            <p class="font-semibold">${o.listings?.title || '—'}</p>
+            <span class="text-xs px-2 py-1 rounded bg-slate-100">${o.status}</span>
+          </div>
+          <p class="text-xs text-slate-500">Proveedor: ${o.provider?.full_name || '—'}</p>
+          <p class="font-bold">$${Number(o.amount).toFixed(2)} · ${o.payment_mode}</p>
+          ${cancelable ? `<button onclick="window.cancelOrder('${o.id}')" class="mt-2 text-xs bg-red-600 text-white px-2 py-1 rounded">Cancelar</button>` : ''}
+        </div>`
+      }).join('')}
+  </section>`
+}
+
+function renderMisDeudas() {
+  const debts = state.data.debts.filter(f => f.client_id === state.profile.id)
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📋 Mis deudas</h2>
+    ${debts.length === 0 ? '<p class="text-slate-500 text-sm">Sin deudas.</p>' :
+      debts.map(f => `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">Debo $${Number(f.total_due).toFixed(2)}</p>
+          <span class="text-xs px-2 py-1 rounded bg-amber-100 text-amber-700">${f.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Vence: ${f.due_date} · Interés: ${f.interest_rate}%</p>
+        ${f.status !== 'pagada' ? `<button onclick="window.markPaid('${f.id}')" class="mt-2 text-xs bg-green-600 text-white px-2 py-1 rounded">Marcar pagada</button>` : ''}
+      </div>`).join('')}
+  </section>`
+}
+
+/* ============================================================
+   VISTAS PROVEEDOR
+   ============================================================ */
+function renderPublicar() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">➕ Publicar</h2>
+    <div class="flex gap-2 mb-3">
+      <button onclick="window.setType('servicio')" class="${state.formType === 'servicio' ? 'bg-slate-900 text-white' : 'bg-slate-100'} px-3 py-1 rounded text-sm">Servicio</button>
+      <button onclick="window.setType('producto')" class="${state.formType === 'producto' ? 'bg-slate-900 text-white' : 'bg-slate-100'} px-3 py-1 rounded text-sm">Producto</button>
+    </div>
+    <input id="p_title" class="w-full border p-2 rounded mb-2" placeholder="Nombre">
+    <input id="p_desc" class="w-full border p-2 rounded mb-2" placeholder="Descripción">
+    <input id="p_price" type="number" class="w-full border p-2 rounded mb-2" placeholder="Precio">
+    ${state.formType === 'producto' ? `<input id="p_stock" type="number" class="w-full border p-2 rounded mb-2" placeholder="Stock">` : ''}
+    <button onclick="window.publish()" class="w-full bg-slate-900 text-white p-2 rounded">Publicar</button>
+  </section>`
+}
+
+function renderMisPublicaciones() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📦 Mis publicaciones</h2>
+    ${state.data.myListings.length === 0 ? '<p class="text-slate-500 text-sm">Aún no tienes publicaciones.</p>' :
+      state.data.myListings.map(l => `
+      <div class="border rounded p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">${l.title} ${l.type === 'producto' ? '📦' : '🛠'}</p>
+          <span class="text-xs px-2 py-1 rounded ${l.active ? 'bg-green-100 text-green-700' : 'bg-slate-200 text-slate-600'}">${l.active ? 'Activa' : 'Inactiva'}</span>
+        </div>
+        <p class="text-sm">$${l.price}${l.type === 'producto' ? ' · Stock: ' + l.stock : ''}</p>
+        <button onclick="window.toggleActive('${l.id}', ${l.active})" class="mt-2 text-xs bg-slate-900 text-white px-2 py-1 rounded">
+          ${l.active ? 'Desactivar' : 'Activar'}
+        </button>
+      </div>`).join('')}
+  </section>`
+}
+
+function renderOrdenesRecibidas() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">🧾 Órdenes recibidas</h2>
+    ${state.data.receivedOrders.length === 0 ? '<p class="text-slate-500 text-sm">Sin órdenes.</p>' :
+      state.data.receivedOrders.map(o => `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">${o.listings?.title || '—'}</p>
+          <span class="text-xs px-2 py-1 rounded bg-slate-100">${o.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Cliente: ${o.client?.full_name || '—'}</p>
+        <p class="font-bold">$${Number(o.amount).toFixed(2)}</p>
+      </div>`).join('')}
+  </section>`
+}
+
+/* ============================================================
+   VISTAS FINANCIADOR
+   ============================================================ */
+function renderPool() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-1">💰 Órdenes por financiar</h2>
+    <p class="text-xs text-slate-500 mb-3">Tienes 24h para cubrir cada orden.</p>
+    ${state.data.pool.length === 0 ? '<p class="text-slate-500 text-sm">No hay órdenes pendientes.</p>' :
+      state.data.pool.map(o => {
+        const h = Math.max(0, Math.floor((new Date(o.expires_at) - Date.now()) / 3600000))
+        return `
+        <div class="border rounded-lg p-3 mb-3 ${h < 4 ? 'border-red-300' : ''}">
+          <div class="flex justify-between">
+            <p class="font-semibold">${o.listings?.title || '—'}</p>
+            <span class="text-xs px-2 py-1 rounded ${h < 4 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}">⏱ ${h}h</span>
+          </div>
+          <p class="text-xs text-slate-500">Cliente: ${o.client?.full_name || '—'}</p>
+          <p class="font-bold mt-1">$${Number(o.amount).toFixed(2)}</p>
+          <button onclick="window.fund('${o.id}')" class="w-full bg-slate-900 text-white p-2 rounded text-sm mt-2">Cubrir esta orden</button>
+        </div>`
+      }).join('')}
+  </section>`
+}
+
+function renderMiCartera() {
+  const port = state.data.portfolio
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📊 Mi cartera (financiamientos)</h2>
+    ${port.length === 0 ? '<p class="text-slate-500 text-sm">Aún no has financiado nada.</p>' :
+      port.map(f => `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">$${Number(f.total_due).toFixed(2)} a cobrar</p>
+          <span class="text-xs px-2 py-1 rounded bg-amber-100 text-amber-700">${f.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Cliente: ${f.client?.full_name || '—'} · Vence: ${f.due_date} · Interés: ${f.interest_rate}%</p>
+        ${f.status !== 'pagada' ? `<button onclick="window.markPaid('${f.id}')" class="mt-2 text-xs bg-green-600 text-white px-2 py-1 rounded">Marcar pagada</button>` : ''}
+      </div>`).join('')}
+  </section>`
+}
+
+/* ============================================================
+   VISTAS ADMIN
+   ============================================================ */
+function renderAdminUsers() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">👥 Usuarios</h2>
+    ${state.data.admin.profiles.length === 0 ? '<p class="text-slate-500 text-sm">Sin usuarios.</p>' :
+      state.data.admin.profiles.map(u => `
+      <div class="border rounded p-3 mb-2 flex justify-between">
+        <div>
+          <p class="font-semibold">${u.full_name || '—'}</p>
+          <p class="text-xs text-slate-500">${u.email}</p>
+        </div>
+        <span class="text-xs px-2 py-1 rounded bg-slate-100 capitalize">${u.role}</span>
+      </div>`).join('')}
+  </section>`
+}
+
+function renderAdminListings() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">📦 Todos los listings</h2>
+    ${state.data.admin.listings.length === 0 ? '<p class="text-slate-500 text-sm">Sin listings.</p>' :
+      state.data.admin.listings.map(l => `
+      <div class="border rounded p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">${l.title} ${l.type === 'producto' ? '📦' : '🛠'}</p>
+          <span class="text-xs px-2 py-1 rounded ${l.active ? 'bg-green-100 text-green-700' : 'bg-slate-200 text-slate-600'}">${l.active ? 'Activa' : 'Inactiva'}</span>
+        </div>
+        <p class="text-sm">$${l.price}${l.type === 'producto' ? ' · Stock: ' + l.stock : ''}</p>
+        <p class="text-xs text-slate-500">Proveedor: ${l.provider?.full_name || '—'}</p>
+      </div>`).join('')}
+  </section>`
+}
+
+function renderAdminOrders() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">🧾 Todas las órdenes</h2>
+    ${state.data.admin.orders.length === 0 ? '<p class="text-slate-500 text-sm">Sin órdenes.</p>' :
+      state.data.admin.orders.map(o => `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">${o.listings?.title || '—'}</p>
+          <span class="text-xs px-2 py-1 rounded bg-slate-100">${o.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Cliente: ${o.client?.full_name || '—'} · Proveedor: ${o.provider?.full_name || '—'}</p>
+        <p class="font-bold">$${Number(o.amount).toFixed(2)} · ${o.payment_mode}</p>
+      </div>`).join('')}
+  </section>`
+}
+
+function renderAdminFinancings() {
+  return `
+  <section class="bg-white p-4 rounded-xl shadow mb-4">
+    <h2 class="font-bold mb-3">💰 Todos los financiamientos</h2>
+    ${state.data.admin.financings.length === 0 ? '<p class="text-slate-500 text-sm">Sin financiamientos.</p>' :
+      state.data.admin.financings.map(f => `
+      <div class="border rounded-lg p-3 mb-2">
+        <div class="flex justify-between">
+          <p class="font-semibold">$${Number(f.total_due).toFixed(2)}</p>
+          <span class="text-xs px-2 py-1 rounded bg-amber-100 text-amber-700">${f.status}</span>
+        </div>
+        <p class="text-xs text-slate-500">Cliente: ${f.client?.full_name || '—'} · Financiador: ${f.financier?.full_name || '—'}</p>
+        <p class="text-xs text-slate-500">Vence: ${f.due_date} · Interés: ${f.interest_rate}%</p>
+      </div>`).join('')}
+  </section>`
+}
+
+/* ============================================================
+   CARGA DE DATOS
+   ============================================================ */
+async function loadDataForTab() {
+  const p = state.profile
+  if (!p) return
+
+  await loadNotifications()
+
+  // Financiamientos donde participo (cliente o financiador)
+  const { data: fins } = await supabase
+    .from('financings')
+    .select('*, client:profiles!financings_client_id_fkey(full_name), financier:profiles!financings_financier_id_fkey(full_name)')
+    .or(`client_id.eq.${p.id},financier_id.eq.${p.id}`)
+  state.data.debts = fins || []
+
+  if (p.role === 'cliente') {
+    const { data: cat } = await supabase
+      .from('listings')
+      .select('*, provider:profiles!listings_provider_id_fkey(full_name)')
+      .eq('active', true)
+    state.data.catalog = cat || []
+
+    const { data: ord } = await supabase
+      .from('orders')
+      .select('*, listings(title), provider:profiles!orders_provider_id_fkey(full_name)')
+      .eq('client_id', p.id)
+      .order('created_at', { ascending: false })
+    state.data.myOrders = ord || []
+  }
+
+  if (p.role === 'proveedor') {
+    const { data: mine } = await supabase.from('listings').select('*').eq('provider_id', p.id)
+    state.data.myListings = mine || []
+
+    const { data: rec } = await supabase
+      .from('orders')
+      .select('*, listings(title), client:profiles!orders_client_id_fkey(full_name)')
+      .eq('provider_id', p.id)
+      .order('created_at', { ascending: false })
+    state.data.receivedOrders = rec || []
+  }
+
+  if (p.role === 'financiador') {
+    const { data: pool } = await supabase
+      .from('orders')
+      .select('*, listings(title, price), client:profiles!orders_client_id_fkey(full_name)')
+      .eq('status', 'pendiente_financiamiento')
+    state.data.pool = pool || []
+
+    const { data: port } = await supabase
+      .from('financings')
+      .select('*, client:profiles!financings_client_id_fkey(full_name)')
+      .eq('financier_id', p.id)
+    state.data.portfolio = port || []
+  }
+
+  if (p.role === 'admin') {
+    const { data: profs } = await supabase.from('profiles').select('*').order('created_at', { ascending: false })
+    const { data: lst } = await supabase
+      .from('listings')
+      .select('*, provider:profiles!listings_provider_id_fkey(full_name)')
+      .order('created_at', { ascending: false })
+    const { data: ords } = await supabase
+      .from('orders')
+      .select('*, listings(title), client:profiles!orders_client_id_fkey(full_name), provider:profiles!orders_provider_id_fkey(full_name)')
+      .order('created_at', { ascending: false })
+    const { data: fns } = await supabase
+      .from('financings')
+      .select('*, client:profiles!financings_client_id_fkey(full_name), financier:profiles!financings_financier_id_fkey(full_name)')
+      .order('created_at', { ascending: false })
+    state.data.admin = {
+      profiles: profs || [],
+      listings: lst || [],
+      orders: ords || [],
+      financings: fns || []
+    }
+  }
+}
+
+/* ============================================================
+   RENDER PRINCIPAL
+   ============================================================ */
+async function render() {
+  if (!state.profile) { app.innerHTML = renderLogin(); return }
+
+  await loadDataForTab()
+
+  let content = ''
+  switch (state.tab) {
+    case 'home': content = renderHome(); break
+    case 'catalogo': content = renderCatalogo(); break
+    case 'mis-ordenes': content = renderMisOrdenes(); break
+    case 'mis-deudas': content = renderMisDeudas(); break
+    case 'publicar': content = renderPublicar(); break
+    case 'mis-publicaciones': content = renderMisPublicaciones(); break
+    case 'ordenes-recibidas': content = renderOrdenesRecibidas(); break
+    case 'pool': content = renderPool(); break
+    case 'mi-cartera': content = renderMiCartera(); break
+    case 'admin-users': content = renderAdminUsers(); break
+    case 'admin-listings': content = renderAdminListings(); break
+    case 'admin-orders': content = renderAdminOrders(); break
+    case 'admin-financings': content = renderAdminFinancings(); break
+    default: content = renderHome()
+  }
+
+  app.innerHTML = renderHeader() + content
+}
+
+/* ============================================================
+   INIT
+   ============================================================ */
+supabase.auth.onAuthStateChange(async () => {
+  await loadProfile()
+  state.tab = 'home'
+  render()
+})
+loadProfile().then(render)
+</script>
+</body>
+</html>
    
